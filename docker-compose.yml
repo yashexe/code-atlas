@@ -1,0 +1,63 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: atlas
+      POSTGRES_PASSWORD: atlas
+      POSTGRES_DB: atlas
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atlas"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: ./backend
+    command: sh -c "python -m app.migrate && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    environment: &backend_env
+      DATABASE_URL: postgresql+psycopg2://atlas:atlas@db:5432/atlas
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      AUTH_MODE: ${AUTH_MODE:-dev}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:5173}
+      CLONE_DIR: /data/repos
+      MAX_COMMITS: ${MAX_COMMITS:-5000}
+      MAX_PRS: ${MAX_PRS:-300}
+      REFRESH_INTERVAL_MIN: ${REFRESH_INTERVAL_MIN:-30}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - repodata:/data/repos
+
+  worker:
+    build: ./backend
+    command: sh -c "python -m app.migrate && python -m app.ingest.worker"
+    environment: *backend_env
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - repodata:/data/repos
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "5173:80"
+    environment:
+      # nginx proxies /api to the api container (see frontend/nginx.conf)
+      API_UPSTREAM: http://api:8000
+    depends_on:
+      - api
+
+volumes:
+  pgdata:
+  repodata:
